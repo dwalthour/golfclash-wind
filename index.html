@@ -42,6 +42,7 @@
   .cpgrid button{padding:7px 0;font-size:13px;min-width:28px;}
   .cptee button.sel,.cpcats button.sel,.cpgrid button.sel{background:#2ecc71;color:#062;font-weight:bold;}
   .cpsel{font-size:15px;margin:6px 0 2px;}
+  .cpchg{padding:3px 9px;font-size:12px;margin-left:6px;}
   .slotlabel{width:90px;color:var(--dim);font-size:13px;}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:14px;}
   .hole{background:var(--card);border:2px solid var(--edge);border-radius:10px;overflow:hidden;cursor:pointer;}
@@ -374,10 +375,29 @@ function doSimple(){
 // a club name or a recents list, and tee as three buttons because it changes every hole
 // and drives the elevation. Every level of every club is a published gctommy row now, so
 // any cell the game deals resolves to real data.
-let CP={club:null, level:null, cat:null};
+let CP={club:null, level:null, cat:null, open:true};
+// In-game club order per category (Dave, 2026-08-01) -- NOT alphabetical. The grid is
+// muscle memory under a 30s clock, so it has to match the order the game shows.
+const CP_ORDER={
+  driver:     ["Rocket","Extra Mile","Big Topper","Quarterback","Rock","Thor's Hammer","Apocalypse"],
+  wood:       ["Horizon","Viper","Big Dawg","Hammerhead","Guardian","Sniper","Cataclysm"],
+  long_iron:  ["Grim Reaper","Backbone","Goliath","Saturn","B52","Grizzly","Tsunami"],
+  short_iron: ["Apache","Kingfisher","Runner","Thorn","Hornet","Claw","Falcon"],
+  wedge:      ["Dart","Firefly","Boomerang","Down-In-One","Skewer","Endbringer","Rapier"],
+  rough:      ["Roughcutter","Junglist","Machete","Off Roader","Razor","Amazon","Nirvana"],
+  sand:       ["Castaway","Desert Storm","Malibu","Sahara","Sand Lizard","Houdini","Spitfire"],
+};
+function cpNorm(s){ return String(s).toLowerCase().replace(/^the\s+/,'').replace(/[^a-z0-9]/g,''); }
 function cpClubsIn(cat){
+  const ord=(CP_ORDER[cat]||[]).map(cpNorm);
   return Object.keys(CFG.clubs).filter(k=>CFG.clubs[k].category===cat)
-         .sort((a,b)=>CFG.clubs[a].name.localeCompare(CFG.clubs[b].name));
+    .sort((a,b)=>{                       // listed clubs in game order; anything unlisted falls to the end A-Z
+      const ia=ord.indexOf(cpNorm(CFG.clubs[a].name)), ib=ord.indexOf(cpNorm(CFG.clubs[b].name));
+      if(ia<0 && ib<0) return CFG.clubs[a].name.localeCompare(CFG.clubs[b].name);
+      if(ia<0) return 1;
+      if(ib<0) return -1;
+      return ia-ib;
+    });
 }
 function cpRenderCats(){
   const w=$('cpcats'); w.innerHTML='';
@@ -385,7 +405,7 @@ function cpRenderCats(){
     const b=document.createElement('button');
     b.textContent=cat.replace('_',' ');
     if(CP.cat===cat) b.classList.add('sel');
-    b.onclick=()=>{ CP.cat=cat; cpRenderCats(); cpRenderGrid(cat); };
+    b.onclick=()=>{ CP.cat=cat; CP.open=true; cpRenderCats(); cpRenderGrid(cat); cpPaint(); };
     w.appendChild(b);
   });
 }
@@ -402,17 +422,35 @@ function cpRenderGrid(cat){
       if(!c.levels[String(L)]){ g.appendChild(document.createElement('span')); continue; }
       const b=document.createElement('button'); b.textContent=L;
       if(CP.club===k && CP.level===L) b.classList.add('sel');
-      b.onclick=()=>{ CP.club=k; CP.level=L; cpRenderGrid(cat); cpShow(); $('calc').focus(); };
+      b.onclick=()=>{ CP.club=k; CP.level=L; CP.open=false; cpPaint(); $('calc').focus(); };
       g.appendChild(b);
     }
   });
+}
+// The picker lives inside the position:sticky header, so leaving the full grid open
+// inflates the header until it fills the phone and pushes the hole maps off screen
+// (Dave, 2026-08-01: "the hole images disappear"). The grid is only needed WHILE
+// choosing, so it collapses on selection and reopens via "change".
+function cpPaint(){
+  const open=CP.open || !CP.club;
+  $('cpcats').style.display = open?'':'none';
+  $('cpgrid').style.display = open?'':'none';
+  cpShow();
 }
 function cpShow(){
   const s=$('cpsel');
   if(!CP.club){ s.innerHTML='<span class="dim">tap a category, then a club and level</span>'; return; }
   const c=CFG.clubs[CP.club], lv=c.levels[String(CP.level)]||{};
-  s.innerHTML='<b>'+c.name+' L'+CP.level+'</b> <span class="dim">'+String(c.category||'').replace('_',' ')+
-              (lv.accuracy!=null?' &middot; acc '+lv.accuracy:'')+'</span>';
+  s.innerHTML='';
+  const t=document.createElement('span');
+  t.innerHTML='<b>'+c.name+' L'+CP.level+'</b> <span class="dim">'+String(c.category||'').replace('_',' ')+
+              (lv.accuracy!=null?' &middot; acc '+lv.accuracy:'')+'</span> ';
+  s.appendChild(t);
+  const b=document.createElement('button');
+  b.textContent = CP.open ? 'hide' : 'change';
+  b.className='cpchg';
+  b.onclick=()=>{ CP.open=!CP.open; if(CP.open && CP.cat) cpRenderGrid(CP.cat); cpPaint(); };
+  s.appendChild(b);
 }
 function cpRenderTee(){
   // TEE is only set when a tour/course context is chosen. Checkpoint can be switched on
@@ -482,7 +520,7 @@ function updateMode(){
   $('calc').placeholder = cp ? '120  (wind tenths; "2 120" = shot 2)'
                         : (s ? 'd 90 [±elev]'+(g?'  golden':'') : 'l 90  (tenths)');
   $('hint').style.display = (s||cp) ? 'none':'';
-  if(cp){ cpRenderTee(); cpRenderCats(); if(CP.cat) cpRenderGrid(CP.cat); cpShow(); }
+  if(cp){ cpRenderTee(); cpRenderCats(); if(CP.cat && (CP.open||!CP.club)) cpRenderGrid(CP.cat); cpPaint(); }
 }
 $('simple').onchange=updateMode;
 $('golden').onchange=updateMode;
