@@ -34,6 +34,14 @@
   .tcourses{max-height:210px;overflow:auto;border:1px solid var(--edge);border-radius:6px;padding:6px;margin:6px 0;
             display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1px 10px;}
   .tck{font-size:13px;}
+  /* .tcourses is display:grid, which beats the [hidden] attribute -- without this the
+     course checkboxes stay visible underneath the hole-by-hole builder. */
+  #tcourses[hidden]{display:none;}
+  /* hole-by-hole line-up builder: one row per tournament hole, up to 18 */
+  #tholes{max-height:300px;overflow:auto;border:1px solid var(--edge);border-radius:6px;padding:6px;margin:6px 0;}
+  .throw{display:flex;gap:6px;align-items:center;margin:3px 0;}
+  .throw .tn{width:58px;color:var(--dim);font-size:13px;}
+  .throw .hc{max-width:230px;}
   .erow{display:flex;gap:6px;align-items:center;margin:4px 0;}
   /* checkpoint challenge: the game deals a random club+level (and tee) per hole, so
      there is no bag to resolve against. Two taps to a club, no typing, no scanning 54. */
@@ -56,6 +64,8 @@
   .hole img{width:100%;height:280px;object-fit:contain;background:#0b0f0b;display:block;}
   .hmeta{padding:7px 9px;}
   .hnum{font-weight:600;} .par{color:var(--dim);font-size:13px;}
+  /* which real course+hole a tournament card is drawn from */
+  .hsrc{display:block;color:var(--dim);font-size:12px;margin-top:1px;}
   .shots{margin-top:3px;font-size:13px;}
   .shot{display:inline-block;margin-right:9px;white-space:nowrap;}
   .down{color:var(--down);} .up{color:var(--up);} .flat{color:var(--flat);}
@@ -108,7 +118,15 @@
   <div class="erow">name <input id="tname" placeholder="e.g. Birkdale week">
     tee <select id="ttee"><option value="1">1 Rookie</option><option value="2" selected>2 Pro/Expert</option><option value="3">3 Master</option></select>
     <button id="tcreate">create</button></div>
+  <div class="erow"><label><input type="checkbox" id="tbyhole"> pick individual holes</label>
+    <span class="dim">a tournament line-up: exact hole from an exact course, in play order (up to 18)</span>
+    <span id="tediting" class="dim"></span></div>
   <div id="tcourses" class="tcourses"></div>
+  <div id="tholes" hidden></div>
+  <div class="erow" id="tholebtns" hidden>
+    <button id="taddhole">+ add hole</button>
+    <button id="tclear">clear / new</button>
+    <span class="dim">top row is tournament hole 1</span></div>
   <div id="tlist"></div>
 </div>
 <div class="hint" id="hint">Green = downhill, red = uphill. Click a hole (or the dropdown) to select it; a leading number in the calc box forces the shot. &#9881; bags adds, renames, deletes bags and edits club levels, saved on this device.</div>
@@ -186,6 +204,11 @@ function compute(cfg, club, wind, ball, elevPct, level){
 
 const $=id=>document.getElementById(id);
 let ctxObj=null, COURSE=null, TEE=null, HOLE=null;
+// The grid is always a POSITION-indexed list of {course, hole}. For a course it is that
+// course's nine holes; for a hole-by-hole custom tour it is the tournament line-up, which
+// may draw the same hole number from two different courses -- so nothing may key off the
+// hole number alone. POS is the selected card; COURSE/HOLE follow it.
+let HLIST=[], LISTMODE=false, POS=null, TCUR=null;
 
 // --- working bags: browser copy (localStorage) overrides the config defaults ---
 const BAGKEY = "gcw_bags_v1";
@@ -216,7 +239,7 @@ function buildCtx(){
   const cur=ctx.value;
   ctx.innerHTML='<option value="">- tour / custom -</option>';
   Object.keys(TOURS).sort((a,b)=>a-b).forEach(n=>{ const o=document.createElement('option'); o.value="tour:"+n; o.textContent="Tour "+n+"  (tee "+tourTee(n)+" "+teeName[tourTee(n)]+")"; ctx.appendChild(o); });
-  Object.keys(CUSTOM).sort().forEach(name=>{ const t=CUSTOM[name].tee; const o=document.createElement('option'); o.value="custom:"+name; o.textContent="★ "+name+"  (tee "+t+" "+teeName[t]+")"; ctx.appendChild(o); });
+  Object.keys(CUSTOM).sort().forEach(name=>{ const c=CUSTOM[name], t=c.tee; const o=document.createElement('option'); o.value="custom:"+name; o.textContent="★ "+name+"  (tee "+t+" "+teeName[t]+(c.holes?", "+c.holes.length+" holes":"")+")"; ctx.appendChild(o); });
   const o=document.createElement('option'); o.value="all"; o.textContent="All courses (A-Z)"; ctx.appendChild(o);
   if(cur && [...ctx.options].some(x=>x.value===cur)) ctx.value=cur;
 }
@@ -229,17 +252,27 @@ teeSel.value=2;
 ctx.onchange=()=>{
   const v=ctx.value, courseSel=$('course');
   courseSel.innerHTML='<option value="">- course -</option>';
-  $('grid').innerHTML=''; setHole(null);
+  courseSel.style.display='';
+  $('grid').innerHTML=''; TCUR=null; HLIST=[]; LISTMODE=false; COURSE=null; setPos(null);
   if(!v){ teeSel.style.display='none'; $('teeLabel').textContent=''; return; }
   let list=[];
   if(v==='all'){ teeSel.style.display=''; TEE=+teeSel.value; list=Object.keys(COURSES).sort(); $('teeLabel').textContent=''; }
   else if(v.startsWith('tour:')){ teeSel.style.display='none'; const n=v.slice(5); TEE=tourTee(n); list=TOURS[n]||[]; $('teeLabel').textContent="tee "+TEE+" ("+teeName[TEE]+")"; }
-  else if(v.startsWith('custom:')){ teeSel.style.display='none'; const t=CUSTOM[v.slice(7)]; if(t){ TEE=t.tee; list=t.courses; $('teeLabel').textContent="tee "+TEE+" ("+teeName[TEE]+")"; } }
+  else if(v.startsWith('custom:')){
+    teeSel.style.display='none'; const t=CUSTOM[v.slice(7)];
+    if(t){
+      TEE=t.tee; $('teeLabel').textContent="tee "+TEE+" ("+teeName[TEE]+")";
+      // A hole-by-hole line-up IS the grid -- there is no course to pick, which is the
+      // whole point: hole 1 through 9/18 are already in tournament order.
+      if(t.holes&&t.holes.length){ courseSel.style.display='none'; renderTournament(t); return; }
+      list=t.courses||[];
+    }
+  }
   list.forEach(c=>{ const o=document.createElement('option'); o.value=c; o.textContent=c; courseSel.appendChild(o); });
 };
-teeSel.onchange=()=>{ TEE=+teeSel.value; if(COURSE) renderCourse(COURSE); };
+teeSel.onchange=()=>{ TEE=+teeSel.value; rerender(); };
 $('course').onchange=e=>renderCourse(e.target.value);
-$('hole').onchange=e=>setHole(e.target.value?+e.target.value:null);
+$('hole').onchange=e=>setPos(e.target.value===''?null:+e.target.value);
 $('calc').onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); ($('checkpoint').checked?doCheckpoint:($('simple').checked?doSimple:doCalc))(); setTimeout(()=>$('calc').select(),0); } };
 
 function fmt(v){
@@ -265,30 +298,68 @@ function imgErr(img){                                   // original map missing 
   if(sib){ img.dataset.tried=tried.join('|'); img.dataset.cur=sib; img.src=IMG+encodeURIComponent(sib)+'/'+hole+'.png'; }
   else { img.onerror=null; img.src=NOIMG; }
 }
-function renderCourse(course){
-  COURSE=course; const grid=$('grid'); grid.innerHTML=''; setHole(null);
+// One grid renderer for both shapes -- a whole course, and a hand-built tournament
+// line-up drawn from several courses -- so the card, the dropdown, the override mark
+// and the elevation lookup can never drift apart between the two.
+// listmode=true numbers the cards by tournament position and prints the source
+// course+hole underneath; listmode=false is the plain nine-hole course view.
+function renderHoles(list, listmode){
+  HLIST=list; LISTMODE=listmode;
+  const grid=$('grid'); grid.innerHTML=''; setPos(null);
   const holeSel=$('hole'); holeSel.innerHTML='<option value="">- hole -</option>';
-  if(!course||!COURSES[course]) return;
+  if(!list.length) return;
   $('hint').style.display='none';
-  const holes=COURSES[course];
-  Object.keys(holes).sort((a,b)=>a-b).forEach(hn=>{
-    const o=document.createElement('option'); o.value=hn; o.textContent="Hole "+hn; holeSel.appendChild(o);
-    const h=holes[hn]; const tees=((h.tees||{})[String(TEE)])||[];
+  list.forEach((it,i)=>{
+    const course=it.course, hn=String(it.hole);
+    const o=document.createElement('option'); o.value=i;
+    o.textContent = listmode ? ((i+1)+':  '+course+' '+hn) : ("Hole "+hn);
+    holeSel.appendChild(o);
+    const div=document.createElement('div'); div.dataset.i=i;
+    const h=(COURSES[course]||{})[hn];
+    // A saved line-up outlives a course rename upstream. Show the gap and leave the card
+    // unselectable rather than let it be picked and silently computed as flat.
+    if(!h){
+      div.className='hole';
+      div.innerHTML='<div class="hmeta"><span class="hnum">Hole '+(i+1)+'</span>'+
+        '<span class="hsrc err">'+esc(course)+' '+esc(hn)+' &mdash; not in this build</span></div>';
+      grid.appendChild(div); return;
+    }
+    const tees=((h.tees||{})[String(TEE)])||[];
     const ovr=isOvr(course,hn,TEE);
     const mark=ovr?' <span class="ovr" title="hand-corrected: gctommy\'s value was wrong or missing">&#9998;</span>':'';
-    const shots=tees.length?tees.map((v,i)=>'<span class="shot">S'+(i+1)+' '+fmt(SIGN*v)+'</span>').join('')+mark:'<span class="flat">- no data -</span>';
-    const div=document.createElement('div'); div.className='hole'+(ovr?' ovrhole':''); div.dataset.h=hn;
+    const shots=tees.length?tees.map((v,k)=>'<span class="shot">S'+(k+1)+' '+fmt(SIGN*v)+'</span>').join('')+mark:'<span class="flat">- no data -</span>';
+    const src=listmode?'<span class="hsrc">'+esc(course)+' &middot; hole '+esc(hn)+'</span>':'';
+    div.className='hole'+(ovr?' ovrhole':'');
     div.innerHTML='<img loading="lazy" data-course="'+esc(course)+'" data-hole="'+hn+'" src="'+IMG+encodeURIComponent(course)+'/'+hn+'.png" alt="hole '+hn+'" onerror="imgErr(this)">'+
-      '<div class="hmeta"><span class="hnum">Hole '+hn+'</span> <span class="par">Par '+(h.par==null?'?':h.par)+'</span>'+
-      '<div class="shots">'+shots+'</div></div>';
-    div.onclick=()=>setHole(+hn);
+      '<div class="hmeta"><span class="hnum">Hole '+(listmode?(i+1):hn)+'</span> <span class="par">Par '+(h.par==null?'?':h.par)+'</span>'+
+      src+'<div class="shots">'+shots+'</div></div>';
+    div.onclick=()=>setPos(i);
     grid.appendChild(div);
   });
 }
-function setHole(hn){
-  HOLE=hn; $('hole').value = hn==null?'':hn;
-  document.querySelectorAll('.hole').forEach(el=>el.classList.toggle('sel', +el.dataset.h===hn));
-  if(hn!=null){ const el=document.querySelector('.hole[data-h="'+hn+'"]'); if(el) el.scrollIntoView({block:'nearest'}); $('calc').value=''; $('calc').focus(); }
+function renderCourse(course){
+  COURSE=course;
+  const holes=COURSES[course];
+  if(!course||!holes){ renderHoles([], false); COURSE=course; return; }
+  renderHoles(Object.keys(holes).sort((a,b)=>a-b).map(hn=>({course, hole:hn})), false);
+  COURSE=course;
+}
+function renderTournament(t){
+  TCUR=t;
+  renderHoles((t.holes||[]).map(x=>({course:x.course, hole:x.hole})), true);
+}
+// Re-draw whatever is currently on screen after TEE changes (tee dropdown, checkpoint
+// tee buttons). Must not fall back to renderCourse in list mode -- that would replace
+// the tournament with one of its source courses mid-round.
+function rerender(){ if(LISTMODE){ if(TCUR) renderTournament(TCUR); } else if(COURSE) renderCourse(COURSE); }
+function setPos(i){
+  POS=i;
+  const it=(i==null)?null:HLIST[i];
+  if(it){ COURSE=it.course; HOLE=+it.hole; }
+  else { HOLE=null; if(LISTMODE) COURSE=null; }
+  $('hole').value = i==null?'':i;
+  document.querySelectorAll('.hole').forEach(el=>el.classList.toggle('sel', +el.dataset.i===i));
+  if(i!=null){ const el=document.querySelector('.hole[data-i="'+i+'"]'); if(el) el.scrollIntoView({block:'nearest'}); $('calc').value=''; $('calc').focus(); }
 }
 function parseCalc(line){
   let toks=line.trim().split(/\s+/).filter(Boolean);
@@ -488,7 +559,7 @@ function cpRenderTee(){
   [1,2,3].forEach(t=>{
     const b=document.createElement('button'); b.textContent=t+' '+teeName[t];
     if(TEE===t) b.classList.add('sel');
-    b.onclick=()=>{ TEE=t; $('tee').value=t; if(COURSE) renderCourse(COURSE); cpRenderTee(); };
+    b.onclick=()=>{ TEE=t; $('tee').value=t; rerender(); cpRenderTee(); };
     w.appendChild(b);
   });
 }
@@ -547,6 +618,66 @@ $('golden').onchange=updateMode;
 $('checkpoint').onchange=updateMode;
 
 // --- custom tours editor ---
+// Two saved shapes, one editor:
+//   {tee, courses:[name,...]}            -- pick courses, then browse each one's nine holes
+//   {tee, holes:[{course,hole},...]}     -- an exact tournament line-up, in play order
+// EDITING holds the name of the tour loaded into the builder, so an 18-row line-up can be
+// corrected without retyping it; null means "create new".
+let EDITING=null;
+const MAXHOLES=18;
+
+function fillHoleSelect(hs, course, sel){
+  hs.innerHTML='';
+  const holes=COURSES[course]||{};
+  Object.keys(holes).sort((a,b)=>a-b).forEach(hn=>{
+    const o=document.createElement('option'); o.value=hn; o.textContent='hole '+hn; hs.appendChild(o);
+  });
+  if(sel!=null && hs.querySelector('option[value="'+sel+'"]')) hs.value=String(sel);
+}
+function holeRow(course, hole){
+  const row=document.createElement('div'); row.className='throw';
+  const n=document.createElement('span'); n.className='tn';
+  const cs=document.createElement('select'); cs.className='hc';
+  cs.innerHTML='<option value="">- course -</option>';
+  Object.keys(COURSES).sort().forEach(c=>{ const o=document.createElement('option'); o.value=c; o.textContent=c; cs.appendChild(o); });
+  const hs=document.createElement('select'); hs.className='hh';
+  cs.onchange=()=>fillHoleSelect(hs, cs.value, null);
+  if(course && COURSES[course]){ cs.value=course; fillHoleSelect(hs, course, hole); }
+  const del=document.createElement('button'); del.textContent='x'; del.title='remove this hole';
+  del.onclick=()=>{ row.remove(); renumberRows(); };
+  row.appendChild(n); row.appendChild(cs); row.appendChild(hs); row.appendChild(del);
+  return row;
+}
+function renumberRows(){ [...$('tholes').children].forEach((r,i)=>{ r.querySelector('.tn').textContent='Hole '+(i+1); }); }
+function addHoleRow(course, hole){
+  if($('tholes').children.length>=MAXHOLES){ alert(MAXHOLES+' holes is the maximum'); return; }
+  $('tholes').appendChild(holeRow(course, hole)); renumberRows();
+}
+function setHoleRows(holes){
+  $('tholes').innerHTML='';
+  const src=(holes&&holes.length)?holes:Array.from({length:9},()=>({}));
+  src.forEach(h=>addHoleRow(h.course, h.hole));
+}
+function tourMode(){
+  const by=$('tbyhole').checked;
+  $('tcourses').hidden=by;
+  $('tholes').hidden=!by; $('tholebtns').hidden=!by;
+  if(by && !$('tholes').children.length) setHoleRows(null);
+}
+function clearBuilder(){
+  EDITING=null; $('tname').value=''; $('tediting').textContent=''; $('tcreate').textContent='create';
+  $('tcourses').querySelectorAll('input').forEach(cb=>{ cb.checked=false; });
+  if($('tbyhole').checked) setHoleRows(null);
+}
+function loadTourIntoEditor(name){
+  const t=CUSTOM[name]; if(!t) return;
+  EDITING=name; $('tname').value=name; $('ttee').value=t.tee;
+  $('tbyhole').checked=!!t.holes; tourMode();
+  if(t.holes) setHoleRows(t.holes);
+  else $('tcourses').querySelectorAll('input').forEach(cb=>{ cb.checked=(t.courses||[]).includes(cb.value); });
+  $('tediting').textContent='editing "'+name+'"';
+  $('tcreate').textContent='save';
+}
 function renderTours(){
   const cl=$('tcourses'); cl.innerHTML='';
   Object.keys(COURSES).sort().forEach(c=>{
@@ -558,22 +689,50 @@ function renderTours(){
   const tl=$('tlist'); tl.innerHTML='';
   Object.keys(CUSTOM).sort().forEach(name=>{
     const t=CUSTOM[name];
+    const what=t.holes?(t.holes.length+' holes'):((t.courses||[]).length+' courses');
     const row=document.createElement('div'); row.className='erow';
-    const s=document.createElement('span'); s.innerHTML='<b>★ '+name+'</b> <span class="dim">tee '+t.tee+' &middot; '+t.courses.length+' courses</span>';
+    const s=document.createElement('span'); s.innerHTML='<b>★ '+name+'</b> <span class="dim">tee '+t.tee+' &middot; '+what+'</span>';
+    const ed=document.createElement('button'); ed.textContent='edit';
+    ed.onclick=()=>loadTourIntoEditor(name);
     const del=document.createElement('button'); del.textContent='delete';
-    del.onclick=()=>{ delete CUSTOM[name]; saveTours(); buildCtx(); renderTours(); };
-    row.appendChild(s); row.appendChild(del); tl.appendChild(row);
+    del.onclick=()=>{ if(!confirm('delete "'+name+'"?')) return; delete CUSTOM[name]; if(EDITING===name) clearBuilder(); saveTours(); buildCtx(); renderTours(); };
+    row.appendChild(s); row.appendChild(ed); row.appendChild(del); tl.appendChild(row);
   });
 }
 function createTour(){
   const name=$('tname').value.trim(), tee=+$('ttee').value;
-  const courses=[...$('tcourses').querySelectorAll('input:checked')].map(x=>x.value);
   if(!name){ alert('name the tour first'); return; }
-  if(!courses.length){ alert('pick at least one course'); return; }
-  CUSTOM[name]={tee, courses}; saveTours(); buildCtx(); renderTours(); $('tname').value='';
+  if(CUSTOM[name] && name!==EDITING && !confirm('"'+name+'" already exists - replace it?')) return;
+  let entry;
+  if($('tbyhole').checked){
+    const rows=[...$('tholes').children], holes=[];
+    for(let i=0;i<rows.length;i++){
+      const c=rows[i].querySelector('.hc').value, h=+rows[i].querySelector('.hh').value;
+      // Dropping a blank row silently would renumber every hole after it -- a line-up
+      // that looks right and plays wrong. Make the gap an error instead.
+      if(!c){ alert('hole '+(i+1)+' has no course - set it, or remove the row'); return; }
+      holes.push({course:c, hole:h});
+    }
+    if(!holes.length){ alert('add at least one hole'); return; }
+    entry={tee, holes};
+  } else {
+    const courses=[...$('tcourses').querySelectorAll('input:checked')].map(x=>x.value);
+    if(!courses.length){ alert('pick at least one course'); return; }
+    entry={tee, courses};
+  }
+  if(EDITING && EDITING!==name) delete CUSTOM[EDITING];   // renamed while editing
+  CUSTOM[name]=entry;
+  saveTours(); buildCtx();
+  // If the tour being edited is the one on screen, redraw it so a correction shows up
+  // immediately instead of at the next context switch.
+  if(TCUR && ctx.value==='custom:'+name && entry.holes){ TEE=entry.tee; renderTournament(entry); }
+  clearBuilder(); renderTours();
 }
 $('tcreate').onclick=createTour;
-$('toggleTours').onclick=()=>{ const e=$('tours'); e.hidden=!e.hidden; if(!e.hidden) renderTours(); };
+$('tbyhole').onchange=tourMode;
+$('taddhole').onclick=()=>addHoleRow(null,null);
+$('tclear').onclick=clearBuilder;
+$('toggleTours').onclick=()=>{ const e=$('tours'); e.hidden=!e.hidden; if(!e.hidden){ renderTours(); tourMode(); } };
 
 // --- bags editor ---
 const clubsByCat={};
