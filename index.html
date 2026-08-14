@@ -208,7 +208,7 @@ let ctxObj=null, COURSE=null, TEE=null, HOLE=null;
 // course's nine holes; for a hole-by-hole custom tour it is the tournament line-up, which
 // may draw the same hole number from two different courses -- so nothing may key off the
 // hole number alone. POS is the selected card; COURSE/HOLE follow it.
-let HLIST=[], LISTMODE=false, POS=null, TCUR=null;
+let HLIST=[], LISTMODE=false, POS=null, TCUR=null, SHOOT=false;
 
 // --- working bags: browser copy (localStorage) overrides the config defaults ---
 const BAGKEY = "gcw_bags_v1";
@@ -253,7 +253,7 @@ ctx.onchange=()=>{
   const v=ctx.value, courseSel=$('course');
   courseSel.innerHTML='<option value="">- course -</option>';
   courseSel.style.display='';
-  $('grid').innerHTML=''; TCUR=null; HLIST=[]; LISTMODE=false; COURSE=null; setPos(null);
+  $('grid').innerHTML=''; TCUR=null; SHOOT=false; HLIST=[]; LISTMODE=false; COURSE=null; setPos(null);
   if(!v){ teeSel.style.display='none'; $('teeLabel').textContent=''; return; }
   let list=[];
   if(v==='all'){ teeSel.style.display=''; TEE=+teeSel.value; list=Object.keys(COURSES).sort(); $('teeLabel').textContent=''; }
@@ -269,6 +269,10 @@ ctx.onchange=()=>{
     }
   }
   list.forEach(c=>{ const o=document.createElement('option'); o.value=c; o.textContent=c; courseSel.appendChild(o); });
+  // Shootout mode: on a tie the game plays a one-shot par 3 from the current tour
+  // without saying WHICH one -- the player has to find it by sight. Numbered tours
+  // only: tournaments have no shootouts, and the checkpoint challenge names its hole.
+  if(v.startsWith('tour:')){ const o=document.createElement('option'); o.value='shootout'; o.textContent='shootout'; courseSel.appendChild(o); }
 };
 teeSel.onchange=()=>{ TEE=+teeSel.value; rerender(); };
 $('course').onchange=e=>renderCourse(e.target.value);
@@ -303,7 +307,7 @@ function imgErr(img){                                   // original map missing 
 // and the elevation lookup can never drift apart between the two.
 // listmode=true numbers the cards by tournament position and prints the source
 // course+hole underneath; listmode=false is the plain nine-hole course view.
-function renderHoles(list, listmode){
+function renderHoles(list, listmode, nohole){
   HLIST=list; LISTMODE=listmode;
   const grid=$('grid'); grid.innerHTML=''; setPos(null);
   const holeSel=$('hole'); holeSel.innerHTML='<option value="">- hole -</option>';
@@ -312,7 +316,7 @@ function renderHoles(list, listmode){
   list.forEach((it,i)=>{
     const course=it.course, hn=String(it.hole);
     const o=document.createElement('option'); o.value=i;
-    o.textContent = listmode ? ((i+1)+':  '+course+' '+hn) : ("Hole "+hn);
+    o.textContent = listmode ? ((i+1)+':  '+course+(nohole?'':' '+hn)) : ("Hole "+hn);
     holeSel.appendChild(o);
     const div=document.createElement('div'); div.dataset.i=i;
     const h=(COURSES[course]||{})[hn];
@@ -328,7 +332,7 @@ function renderHoles(list, listmode){
     const ovr=isOvr(course,hn,TEE);
     const mark=ovr?' <span class="ovr" title="hand-corrected: gctommy\'s value was wrong or missing">&#9998;</span>':'';
     const shots=tees.length?tees.map((v,k)=>'<span class="shot">S'+(k+1)+' '+fmt(SIGN*v)+'</span>').join('')+mark:'<span class="flat">- no data -</span>';
-    const src=listmode?'<span class="hsrc">'+esc(course)+' &middot; hole '+esc(hn)+'</span>':'';
+    const src=listmode?'<span class="hsrc">'+esc(course)+(nohole?'':' &middot; hole '+esc(hn))+'</span>':'';
     div.className='hole'+(ovr?' ovrhole':'');
     div.innerHTML='<img loading="lazy" data-course="'+esc(course)+'" data-hole="'+hn+'" src="'+IMG+encodeURIComponent(course)+'/'+hn+'.png" alt="hole '+hn+'" onerror="imgErr(this)">'+
       '<div class="hmeta"><span class="hnum">Hole '+(listmode?(i+1):hn)+'</span> <span class="par">Par '+(h.par==null?'?':h.par)+'</span>'+
@@ -337,7 +341,27 @@ function renderHoles(list, listmode){
     grid.appendChild(div);
   });
 }
+// Shootout mode: every par 3 in the current numbered tour, on one screen, grouped
+// by course name then hole number. No hole numbers on the cards -- the game never
+// announces one either, and the map + elevation are what identify the hole in play.
+// Reuses the position-indexed list renderer, so elevation, override marks and the
+// calculator all follow the selected card untouched.
+function renderShootout(){
+  const n=String(ctx.value).slice(5);
+  const list=[];
+  (TOURS[n]||[]).forEach(c=>{
+    const holes=COURSES[c]||{};
+    Object.keys(holes).sort((a,b)=>a-b).forEach(hn=>{
+      if(holes[hn].par===3) list.push({course:c, hole:hn});
+    });
+  });
+  list.sort((a,b)=> a.course!==b.course ? (a.course<b.course?-1:1) : (+a.hole<+b.hole?-1:1));
+  TCUR=null; SHOOT=true;
+  renderHoles(list, true, true);
+}
 function renderCourse(course){
+  if(course==='shootout'){ renderShootout(); return; }
+  SHOOT=false;
   COURSE=course;
   const holes=COURSES[course];
   if(!course||!holes){ renderHoles([], false); COURSE=course; return; }
@@ -345,13 +369,13 @@ function renderCourse(course){
   COURSE=course;
 }
 function renderTournament(t){
-  TCUR=t;
+  TCUR=t; SHOOT=false;
   renderHoles((t.holes||[]).map(x=>({course:x.course, hole:x.hole})), true);
 }
 // Re-draw whatever is currently on screen after TEE changes (tee dropdown, checkpoint
 // tee buttons). Must not fall back to renderCourse in list mode -- that would replace
-// the tournament with one of its source courses mid-round.
-function rerender(){ if(LISTMODE){ if(TCUR) renderTournament(TCUR); } else if(COURSE) renderCourse(COURSE); }
+// the tournament (or the shootout grid) with one of its source courses mid-round.
+function rerender(){ if(LISTMODE){ if(SHOOT) renderShootout(); else if(TCUR) renderTournament(TCUR); } else if(COURSE) renderCourse(COURSE); }
 function setPos(i){
   POS=i;
   const it=(i==null)?null:HLIST[i];
